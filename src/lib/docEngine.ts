@@ -3,7 +3,14 @@ import mammoth from 'mammoth';
 import { marked } from 'marked';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import * as XLSX from 'xlsx';
-import { stripExt } from './format';
+import {
+  canvasToBlobSafe,
+  clampCanvasDimensions,
+  decodeImageFile,
+  readFileAsArrayBuffer,
+  releaseCanvas,
+  stripExt,
+} from './format';
 
 export interface DocxConversionResult {
   html: string;
@@ -111,7 +118,7 @@ function htmlToSimpleMarkdown(html: string): string {
 }
 
 export async function convertDocx(file: File): Promise<DocxConversionResult> {
-  const arrayBuffer = await file.arrayBuffer();
+  const arrayBuffer = await readFileAsArrayBuffer(file);
   const [htmlRes, textRes] = await Promise.all([
     mammoth.convertToHtml({ arrayBuffer }),
     mammoth.extractRawText({ arrayBuffer }),
@@ -463,7 +470,7 @@ export async function parseSpreadsheetFile(
     };
   }
 
-  const buffer = await file.arrayBuffer();
+  const buffer = await readFileAsArrayBuffer(file);
   const wb = XLSX.read(buffer, { type: 'array' });
   const sheetNames = wb.SheetNames;
   const activeSheet =
@@ -558,49 +565,60 @@ export async function convertImageFile(
     maxWidth: number; // 0 = keep original
   }
 ): Promise<ConvertedImageResult> {
-  const bitmap = await createImageBitmap(file);
-  let targetW = bitmap.width;
-  let targetH = bitmap.height;
+  const decoded = await decodeImageFile(file);
+  try {
+    let targetW = decoded.width;
+    let targetH = decoded.height;
 
-  if (options.maxWidth > 0 && targetW > options.maxWidth) {
-    const ratio = options.maxWidth / targetW;
-    targetW = Math.round(options.maxWidth);
-    targetH = Math.round(targetH * ratio);
-  }
-
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, targetW);
-  canvas.height = Math.max(1, targetH);
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    if (options.format === 'image/jpeg') {
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (options.maxWidth > 0 && targetW > options.maxWidth) {
+      const ratio = options.maxWidth / targetW;
+      targetW = Math.round(options.maxWidth);
+      targetH = Math.round(targetH * ratio);
     }
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+
+    const clamped = clampCanvasDimensions(targetW, targetH);
+    const canvas = document.createElement('canvas');
+    canvas.width = clamped.width;
+    canvas.height = clamped.height;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      if (options.format === 'image/jpeg') {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      ctx.drawImage(decoded.source, 0, 0, canvas.width, canvas.height);
+    }
+
+    const blob = await canvasToBlobSafe(canvas, options.format, options.quality);
+    const outW = canvas.width;
+    const outH = canvas.height;
+    releaseCanvas(canvas);
+
+    const ext =
+      blob.type === 'image/webp'
+        ? 'webp'
+        : blob.type === 'image/jpeg'
+        ? 'jpg'
+        : blob.type === 'image/png'
+        ? 'png'
+        : options.format === 'image/webp'
+        ? 'webp'
+        : options.format === 'image/jpeg'
+        ? 'jpg'
+        : 'png';
+
+    return {
+      blob,
+      url: URL.createObjectURL(blob),
+      filename: `${stripExt(file.name)}.${ext}`,
+      originalSize: file.size,
+      newSize: blob.size,
+      width: outW,
+      height: outH,
+    };
+  } finally {
+    decoded.cleanup();
   }
-  bitmap.close();
-
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (b) => (b ? resolve(b) : reject(new Error('Failed to convert image'))),
-      options.format,
-      options.quality
-    );
-  });
-
-  const ext =
-    options.format === 'image/webp' ? 'webp' : options.format === 'image/jpeg' ? 'jpg' : 'png';
-
-  return {
-    blob,
-    url: URL.createObjectURL(blob),
-    filename: `${stripExt(file.name)}.${ext}`,
-    originalSize: file.size,
-    newSize: blob.size,
-    width: canvas.width,
-    height: canvas.height,
-  };
 }
 
 export async function zipConvertedImages(

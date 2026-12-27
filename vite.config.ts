@@ -5,8 +5,9 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
-  const rawBase = process.env.VITE_BASE_PATH || '/';
-  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  const rawBase = process.env.VITE_BASE_PATH;
+  const base = rawBase ? (rawBase.endsWith('/') ? rawBase : `${rawBase}/`) : './';
+  const manifestBase = rawBase ? base : './';
 
   return {
     base,
@@ -15,15 +16,9 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: [
-          'icon.svg',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-        ],
+        manifestFilename: 'manifest.webmanifest',
         manifest: {
-          id: base,
+          id: manifestBase,
           name: 'PaperPress — Offline PDF & Document Studio',
           short_name: 'PaperPress',
           description:
@@ -31,24 +26,26 @@ export default defineConfig(() => {
           theme_color: '#111827',
           background_color: '#F8F9FA',
           display: 'standalone',
-          start_url: base,
-          scope: base,
+          orientation: 'any',
+          prefer_related_applications: false,
+          start_url: manifestBase,
+          scope: manifestBase,
           categories: ['productivity', 'utilities'],
           icons: [
             {
-              src: `${base}pwa-192x192.png`,
+              src: 'pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${base}pwa-512x512.png`,
+              src: 'pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${base}pwa-maskable-512x512.png`,
+              src: 'pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -57,6 +54,10 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,wasm}'],
+          navigateFallback: 'index.html',
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           runtimeCaching: [
             {

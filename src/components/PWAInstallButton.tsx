@@ -3,6 +3,7 @@ import { Check, Copy, Download, Share, WifiOff, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useLanguage } from '../i18n/LanguageContext';
+import { copyTextSafe } from '../lib/format';
 
 interface PWAInstallButtonProps {
   onOpenOfflineGuide?: () => void;
@@ -43,12 +44,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   };
 
   const handleCopyUrl = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
+    const ok = await copyTextSafe(window.location.href);
+    if (ok) {
       setCopiedUrl(true);
       setTimeout(() => setCopiedUrl(false), 2000);
-    } catch {
-      // Fallback: ignore if clipboard blocked
     }
   };
 

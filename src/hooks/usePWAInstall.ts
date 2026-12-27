@@ -9,6 +9,7 @@ interface PWAInstallSnapshot {
   deferredPrompt: BeforeInstallPromptEvent | null;
   isInstalled: boolean;
   isIOS: boolean;
+  isAndroid: boolean;
   isInIframe: boolean;
 }
 
@@ -16,7 +17,10 @@ function detectStandalone(): boolean {
   if (typeof window === 'undefined') return false;
   return (
     window.matchMedia('(display-mode: standalone)').matches ||
-    (window.navigator as unknown as { standalone?: boolean }).standalone === true
+    window.matchMedia('(display-mode: fullscreen)').matches ||
+    window.matchMedia('(display-mode: minimal-ui)').matches ||
+    (window.navigator as unknown as { standalone?: boolean }).standalone === true ||
+    document.referrer.startsWith('android-app://')
   );
 }
 
@@ -26,6 +30,11 @@ function detectIOS(): boolean {
   const isClassicIOS = /iphone|ipad|ipod/.test(ua);
   const isIPadOS = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
   return isClassicIOS || isIPadOS;
+}
+
+function detectAndroid(): boolean {
+  if (typeof window === 'undefined') return false;
+  return /android/i.test(window.navigator.userAgent);
 }
 
 function detectInIframe(): boolean {
@@ -41,6 +50,7 @@ let state: PWAInstallSnapshot = {
   deferredPrompt: null,
   isInstalled: detectStandalone(),
   isIOS: detectIOS(),
+  isAndroid: detectAndroid(),
   isInIframe: detectInIframe(),
 };
 
@@ -111,8 +121,6 @@ export function usePWAInstall() {
       notify();
       return outcome;
     } catch {
-      state = { ...state, deferredPrompt: null };
-      notify();
       return 'unavailable';
     }
   };
@@ -121,6 +129,7 @@ export function usePWAInstall() {
     isInstallable: !!snapshot.deferredPrompt,
     isInstalled: snapshot.isInstalled,
     isIOS: snapshot.isIOS,
+    isAndroid: snapshot.isAndroid,
     isInIframe: snapshot.isInIframe,
     install,
   };

@@ -360,7 +360,7 @@ export const HtmlAppRunnerTool: React.FC<HtmlAppRunnerToolProps> = ({ onComplete
         /* File Picker & Built-In .app Starters */
         <div className="space-y-4">
           <FileDropzone
-            accept=".html,.htm,.app,text/html"
+            accept=".app,.html,.htm,text/html,application/octet-stream,*/*"
             title={copy.dropTitle}
             subtitle={copy.dropSubtitle}
             onFiles={handleLoadFiles}

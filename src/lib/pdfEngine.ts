@@ -1,8 +1,15 @@
 import JSZip from 'jszip';
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { stripExt } from './format';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+import {
+  canvasToBlobSafe,
+  clampCanvasDimensions,
+  decodeImageFile,
+  readFileAsArrayBuffer,
+  releaseCanvas,
+  stripExt,
+} from './format';
 
 // Point PDF.js to the locally bundled worker (100% offline, zero external CDN requests)
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
@@ -91,7 +98,7 @@ async function openPdfJsDoc(bytes: Uint8Array) {
 }
 
 export async function getPdfInfo(file: File): Promise<PdfInfo> {
-  const buffer = await file.arrayBuffer();
+  const buffer = await readFileAsArrayBuffer(file);
   const pdfDoc = await PDFDocument.load(buffer, { ignoreEncryption: true });
   return {
     pageCount: pdfDoc.getPageCount(),
@@ -104,7 +111,7 @@ export async function renderPdfThumbnails(
   maxWidth = 220,
   onProgress?: (current: number, total: number) => void
 ): Promise<PdfThumbnail[]> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  const bytes = new Uint8Array(await readFileAsArrayBuffer(file));
   const { doc, destroy } = await openPdfJsDoc(bytes);
   const total = doc.numPages;
   const thumbs: PdfThumbnail[] = [];
@@ -112,8 +119,14 @@ export async function renderPdfThumbnails(
   for (let i = 1; i <= total; i++) {
     const page = await doc.getPage(i);
     const baseViewport = page.getViewport({ scale: 1 });
-    const scale = Math.min(1.2, maxWidth / Math.max(baseViewport.width, 1));
-    const viewport = page.getViewport({ scale });
+    const rawScale = Math.min(1.2, maxWidth / Math.max(baseViewport.width, 1));
+    const safeDims = clampCanvasDimensions(
+      baseViewport.width * rawScale,
+      baseViewport.height * rawScale,
+      1200,
+      1_500_000
+    );
+    const viewport = page.getViewport({ scale: rawScale * safeDims.factor });
 
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(viewport.width));
@@ -131,6 +144,7 @@ export async function renderPdfThumbnails(
       width: canvas.width,
       height: canvas.height,
     });
+    releaseCanvas(canvas);
     page.cleanup();
     onProgress?.(i, total);
   }
@@ -144,7 +158,7 @@ export async function compressPdf(
   options: CompressOptions,
   onProgress?: (current: number, total: number) => void
 ): Promise<CompressResult> {
-  const arrayBuffer = await file.arrayBuffer();
+  const arrayBuffer = await readFileAsArrayBuffer(file);
   const originalSize = file.size;
 
   if (options.mode === 'structural') {
@@ -177,12 +191,16 @@ export async function compressPdf(
   const { doc: srcJsDoc, destroy } = await openPdfJsDoc(bytes);
   const total = srcJsDoc.numPages;
   const outDoc = await PDFDocument.create();
-  const scale = Math.max(0.5, options.dpi / 72);
+  const rawScale = Math.max(0.5, options.dpi / 72);
 
   for (let i = 1; i <= total; i++) {
     const page = await srcJsDoc.getPage(i);
     const ptViewport = page.getViewport({ scale: 1 });
-    const renderViewport = page.getViewport({ scale });
+    const safeDims = clampCanvasDimensions(
+      ptViewport.width * rawScale,
+      ptViewport.height * rawScale
+    );
+    const renderViewport = page.getViewport({ scale: rawScale * safeDims.factor });
 
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(renderViewport.width));
@@ -207,13 +225,8 @@ export async function compressPdf(
       }
     }
 
-    const jpegBlob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error('Failed to encode PDF page image'))),
-        'image/jpeg',
-        options.quality
-      );
-    });
+    const jpegBlob = await canvasToBlobSafe(canvas, 'image/jpeg', options.quality);
+    releaseCanvas(canvas);
     const jpegBytes = new Uint8Array(await jpegBlob.arrayBuffer());
     const embedded = await outDoc.embedJpg(jpegBytes);
 
@@ -254,7 +267,7 @@ export async function mergePdfs(
   let totalPages = 0;
 
   for (let i = 0; i < files.length; i++) {
-    const buf = await files[i].arrayBuffer();
+    const buf = await readFileAsArrayBuffer(files[i]);
     const doc = await PDFDocument.load(buf, { ignoreEncryption: true });
     const copied = await merged.copyPages(doc, doc.getPageIndices());
     copied.forEach((p) => merged.addPage(p));
@@ -277,7 +290,7 @@ export async function organizePdf(
   specs: PageOrganizeSpec[],
   onProgress?: (current: number, total: number) => void
 ): Promise<{ blob: Blob; filename: string; pageCount: number }> {
-  const srcDoc = await PDFDocument.load(await file.arrayBuffer(), { ignoreEncryption: true });
+  const srcDoc = await PDFDocument.load(await readFileAsArrayBuffer(file), { ignoreEncryption: true });
   const outDoc = await PDFDocument.create();
 
   for (let i = 0; i < specs.length; i++) {
@@ -305,7 +318,7 @@ export async function burstPdfToZip(
   specs: PageOrganizeSpec[],
   onProgress?: (current: number, total: number) => void
 ): Promise<{ blob: Blob; filename: string }> {
-  const srcDoc = await PDFDocument.load(await file.arrayBuffer(), { ignoreEncryption: true });
+  const srcDoc = await PDFDocument.load(await readFileAsArrayBuffer(file), { ignoreEncryption: true });
   const zip = new JSZip();
   const base = stripExt(file.name);
 
@@ -336,7 +349,7 @@ export async function stampPdf(
   options: StampOptions,
   onProgress?: (current: number, total: number) => void
 ): Promise<{ blob: Blob; filename: string; pageCount: number }> {
-  const doc = await PDFDocument.load(await file.arrayBuffer(), { ignoreEncryption: true });
+  const doc = await PDFDocument.load(await readFileAsArrayBuffer(file), { ignoreEncryption: true });
   const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
   const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
   const pages = doc.getPages();
@@ -405,32 +418,36 @@ export async function stampPdf(
 
 async function normalizeImageForPdf(file: File): Promise<{ bytes: Uint8Array; isPng: boolean }> {
   const mime = file.type.toLowerCase();
-  if (mime === 'image/jpeg' || mime === 'image/jpg') {
-    return { bytes: new Uint8Array(await file.arrayBuffer()), isPng: false };
+  const lowerName = file.name.toLowerCase();
+  if (
+    mime === 'image/jpeg' ||
+    mime === 'image/jpg' ||
+    (!mime && (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')))
+  ) {
+    return { bytes: new Uint8Array(await readFileAsArrayBuffer(file)), isPng: false };
   }
-  if (mime === 'image/png') {
-    return { bytes: new Uint8Array(await file.arrayBuffer()), isPng: true };
+  if (mime === 'image/png' || (!mime && lowerName.endsWith('.png'))) {
+    return { bytes: new Uint8Array(await readFileAsArrayBuffer(file)), isPng: true };
   }
-  // Convert WebP / GIF / BMP / SVG to PNG via browser canvas
-  const bitmap = await createImageBitmap(file);
-  const canvas = document.createElement('canvas');
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(bitmap, 0, 0);
+  // Convert WebP / GIF / BMP / SVG to JPEG via browser canvas with Android fallback
+  const decoded = await decodeImageFile(file);
+  try {
+    const dims = clampCanvasDimensions(decoded.width, decoded.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = dims.width;
+    canvas.height = dims.height;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(decoded.source, 0, 0, canvas.width, canvas.height);
+    }
+    const blob = await canvasToBlobSafe(canvas, 'image/jpeg', 0.92);
+    releaseCanvas(canvas);
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), isPng: false };
+  } finally {
+    decoded.cleanup();
   }
-  bitmap.close();
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (b) => (b ? resolve(b) : reject(new Error('Image conversion failed'))),
-      'image/jpeg',
-      0.92
-    );
-  });
-  return { bytes: new Uint8Array(await blob.arrayBuffer()), isPng: false };
 }
 
 export async function imagesToPdf(
@@ -494,7 +511,7 @@ export async function pdfToImages(
   options: PdfToImageOptions,
   onProgress?: (current: number, total: number) => void
 ): Promise<RenderedPdfImage[]> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  const bytes = new Uint8Array(await readFileAsArrayBuffer(file));
   const { doc, destroy } = await openPdfJsDoc(bytes);
   const targets =
     options.pageNumbers && options.pageNumbers.length > 0
@@ -509,7 +526,12 @@ export async function pdfToImages(
   for (let idx = 0; idx < targets.length; idx++) {
     const pageNum = targets[idx];
     const page = await doc.getPage(pageNum);
-    const viewport = page.getViewport({ scale: options.scale });
+    const ptViewport = page.getViewport({ scale: 1 });
+    const safeDims = clampCanvasDimensions(
+      ptViewport.width * options.scale,
+      ptViewport.height * options.scale
+    );
+    const viewport = page.getViewport({ scale: options.scale * safeDims.factor });
 
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(viewport.width));
@@ -521,21 +543,20 @@ export async function pdfToImages(
       await page.render({ canvasContext: ctx, viewport, canvas }).promise;
     }
 
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error('Failed to render image'))),
-        options.format,
-        options.quality
-      );
-    });
+    const blob = await canvasToBlobSafe(canvas, options.format, options.quality);
+    const actualExt =
+      blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : blob.type === 'image/jpeg' ? 'jpg' : ext;
+    const outWidth = canvas.width;
+    const outHeight = canvas.height;
+    releaseCanvas(canvas);
     const pad = String(pageNum).padStart(2, '0');
     results.push({
       pageNumber: pageNum,
       blob,
       url: URL.createObjectURL(blob),
-      filename: `${base}-page-${pad}.${ext}`,
-      width: canvas.width,
-      height: canvas.height,
+      filename: `${base}-page-${pad}.${actualExt}`,
+      width: outWidth,
+      height: outHeight,
     });
     page.cleanup();
     onProgress?.(idx + 1, targets.length);
@@ -564,7 +585,7 @@ export async function pdfToText(
   file: File,
   onProgress?: (current: number, total: number) => void
 ): Promise<{ pages: ExtractedPdfPageText[]; plainText: string; markdown: string }> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  const bytes = new Uint8Array(await readFileAsArrayBuffer(file));
   const { doc, destroy } = await openPdfJsDoc(bytes);
   const total = doc.numPages;
   const pages: ExtractedPdfPageText[] = [];

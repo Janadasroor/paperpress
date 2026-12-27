@@ -30,14 +30,172 @@ export function downloadBlob(blob: Blob, filename: string): void {
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.rel = 'noopener';
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  // Android Chrome download manager reads blob URLs asynchronously, so keep it alive longer
+  setTimeout(() => {
+    try {
+      if (a.parentNode) a.parentNode.removeChild(a);
+    } catch {
+      // Ignore
+    }
+    URL.revokeObjectURL(url);
+  }, 60000);
+}
+
+/**
+ * Copies text reliably on Android browsers/WebViews where navigator.clipboard may be unavailable.
+ */
+export async function copyTextSafe(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback
+    }
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '-9999px';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Caps canvas dimensions to avoid Android Chrome / WebView out-of-memory failures (~16MP limit).
+ */
+export function clampCanvasDimensions(
+  width: number,
+  height: number,
+  maxSide = 3600,
+  maxPixels = 12_000_000
+): { width: number; height: number; factor: number } {
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
+  let factor = 1;
+  if (w > maxSide || h > maxSide) {
+    factor = Math.min(factor, maxSide / Math.max(w, h));
+  }
+  const pixels = w * factor * (h * factor);
+  if (pixels > maxPixels) {
+    factor *= Math.sqrt(maxPixels / pixels);
+  }
+  return {
+    width: Math.max(1, Math.round(w * factor)),
+    height: Math.max(1, Math.round(h * factor)),
+    factor,
+  };
+}
+
+/**
+ * Encodes a canvas to Blob with a toDataURL fallback for Android WebViews where toBlob returns null.
+ */
+export async function canvasToBlobSafe(
+  canvas: HTMLCanvasElement,
+  mimeType: string,
+  quality?: number
+): Promise<Blob> {
+  const viaToBlob = await new Promise<Blob | null>((resolve) => {
+    try {
+      if (typeof canvas.toBlob !== 'function') {
+        resolve(null);
+        return;
+      }
+      canvas.toBlob((b) => resolve(b), mimeType, quality);
+    } catch {
+      resolve(null);
+    }
+  });
+  if (viaToBlob) return viaToBlob;
+
+  const dataUrl = canvas.toDataURL(mimeType, quality);
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Failed to encode image on this device');
+  }
+  const header = dataUrl.slice(0, commaIdx);
+  const actualMime = header.match(/data:([^;]+)/)?.[1] || mimeType;
+  const binStr = atob(dataUrl.slice(commaIdx + 1));
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: actualMime });
+}
+
+export function releaseCanvas(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+/**
+ * Decodes an image file using createImageBitmap when available, with an HTMLImageElement fallback
+ * for Android WebViews and SVG/unusual image encodings.
+ */
+export async function decodeImageFile(file: File): Promise<{
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  cleanup: () => void;
+}> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        cleanup: () => bitmap.close(),
+      };
+    } catch {
+      // Fall through to <img> decoding
+    }
+  }
+
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error(`Unable to decode image: ${file.name}`));
+      el.src = url;
+    });
+    return {
+      source: img,
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+      cleanup: () => URL.revokeObjectURL(url),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(url);
+    throw err;
+  }
 }
 
 export function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
-  return file.arrayBuffer();
+  if (typeof file.arrayBuffer === 'function') {
+    return file.arrayBuffer();
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
+    reader.readAsArrayBuffer(file);
+  });
 }
 
 /**

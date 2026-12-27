@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Check, Copy, Download, FileText, RotateCcw } from 'lucide-react';
 import { pdfToText, type ExtractedPdfPageText } from '../../lib/pdfEngine';
-import { downloadBlob, formatBytes, stripExt } from '../../lib/format';
+import { copyTextSafe, downloadBlob, formatBytes, stripExt } from '../../lib/format';
 import { createSamplePdf } from '../../lib/sampleFiles';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { FileDropzone } from '../FileDropzone';
@@ -74,12 +74,10 @@ export const PdfToTextTool: React.FC<PdfToTextToolProps> = ({ onComplete }) => {
   const wordCount = activeText.trim() ? activeText.trim().split(/\s+/).length : 0;
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(activeText);
+    const ok = await copyTextSafe(activeText);
+    if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Fallback ignored
     }
   };
 
