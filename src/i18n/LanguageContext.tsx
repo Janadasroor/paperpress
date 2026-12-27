@@ -9,7 +9,7 @@ interface LanguageContextValue {
   toggleLang: () => void;
 }
 
-const LANG_KEY = 'paperpress_lang_v1';
+const LANG_KEY = 'paperpress_lang_v2';
 
 const LanguageContext = createContext<LanguageContextValue | null>(null);
 
@@ -18,13 +18,10 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const saved = localStorage.getItem(LANG_KEY);
       if (saved === 'ar' || saved === 'en') return saved;
-      if (typeof navigator !== 'undefined' && navigator.language?.toLowerCase().startsWith('ar')) {
-        return 'ar';
-      }
     } catch {
       // Ignore storage access errors
     }
-    return 'en';
+    return 'ar';
   });
 
   useEffect(() => {
